@@ -21,17 +21,36 @@ import logging
 _log = logging.getLogger("facevitals.core")
 
 # Add one line per plug-in module as milestones add them.
-PLUGIN_MODULES: tuple[str, ...] = ("facevitals.supervisor.output",)
+PLUGIN_MODULES: tuple[str, ...] = (
+    # Stage 2: face detectors
+    "facevitals.subject.detectors.yunet",
+    # Stage 3: landmarkers (mediapipe itself is imported lazily inside the class)
+    "facevitals.geometry.landmarkers.mediapipe_mesh",
+    # Stage 4: skin maskers
+    "facevitals.regions.skin",
+    # Stage 7: classical pulse extractors
+    "facevitals.pulse.classical.green",
+    "facevitals.pulse.classical.chrom",
+    "facevitals.pulse.classical.pos",
+    # Stage 9: output sinks
+    "facevitals.supervisor.output",
+)
 
-_loaded = False
+# Evaluation-only plug-ins (dataset loaders); need the eval extra (pandas, matplotlib).
+EVAL_PLUGIN_MODULES: tuple[str, ...] = (
+    "facevitals.eval.datasets.ubfc",
+    "facevitals.eval.datasets.pure",
+    "facevitals.eval.datasets.own",
+)
+
+_loaded: set[str] = set()
 
 
-def load_plugins() -> None:
+def load_plugins(include_eval: bool = False) -> None:
     """Import all plug-in modules once. Safe to call many times."""
-    global _loaded
-    if _loaded:
-        return
-    for module_name in PLUGIN_MODULES:
-        importlib.import_module(module_name)
-        _log.debug("Loaded plug-in module %s", module_name)
-    _loaded = True
+    modules = PLUGIN_MODULES + (EVAL_PLUGIN_MODULES if include_eval else ())
+    for module_name in modules:
+        if module_name not in _loaded:
+            importlib.import_module(module_name)
+            _loaded.add(module_name)
+            _log.debug("Loaded plug-in module %s", module_name)

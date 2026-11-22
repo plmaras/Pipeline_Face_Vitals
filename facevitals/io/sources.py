@@ -213,3 +213,35 @@ class CameraSource(VideoSource):
 
     def close(self) -> None:
         self._cap.release()
+
+
+class ImageSequenceSource(VideoSource):
+    """Frames stored as image files with timestamps in their names (e.g. PURE).
+
+    Args:
+        paths: image files (any order; sorted by timestamp here).
+        timestamps_sec: one timestamp per path in seconds (any origin; shifted so
+            the first frame is at t = 0).
+    """
+
+    def __init__(self, paths: list[Path], timestamps_sec: list[float]) -> None:
+        if len(paths) != len(timestamps_sec) or not paths:
+            raise ValueError("ImageSequenceSource needs one timestamp per image (and >= 1 image)")
+        order = sorted(range(len(paths)), key=lambda i: timestamps_sec[i])
+        self._paths = [paths[i] for i in order]
+        t = [timestamps_sec[i] for i in order]
+        self._t = [ti - t[0] for ti in t]
+        span = self._t[-1] if len(self._t) > 1 else 0.0
+        self._fps = (len(self._t) - 1) / span if span > 0 else 0.0
+        _log.info("Image sequence: %d frames, %.2f s, ~%.2f fps", len(self._t), span, self._fps)
+
+    @property
+    def nominal_fps(self) -> float:
+        return self._fps
+
+    def frames(self) -> Iterator[Frame]:
+        for index, (path, t_sec) in enumerate(zip(self._paths, self._t, strict=True)):
+            image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+            if image is None:
+                raise OSError(f"Cannot read image {path}")
+            yield Frame(image_bgr=image, t_sec=t_sec, index=index)

@@ -9,6 +9,67 @@ capture:
   camera_fps: 30.0         # requested frame rate, Hz; timestamps always come from the real clock
   gap_warn_periods: 1.5    # timestamp step > this many nominal periods is logged as a gap
 
+subject:
+  detector:
+    name: yunet
+    params: {model_path: models/face_detection_yunet.onnx, score_thresh: 0.6}
+  detect_every_n: 1        # run detector every N frames (always when target not locked/unmatched)
+  tracker:
+    iou_min: 0.2           # min IoU to match a detection to a track
+    max_misses: 15         # frames unmatched before a track is deleted
+    min_hits: 3            # matched frames before a track is confirmed
+    process_noise: 1.0     # Kalman Q scale (SORT values)
+    measurement_noise: 10.0 # Kalman R scale
+  lock:
+    stable_frames: 5       # frames a face must be tracked before locking on it
+    center_weight: 0.5     # target score = sqrt(area fraction) - center_weight * distance from centre
+    t_hold_sec: 1.0        # target unmatched longer than this -> LOST + buffer reset
+
+geometry:
+  landmarker:
+    name: mediapipe_facemesh
+    params: {model_path: models/face_landmarker.task}
+
+regions:
+  rois: [forehead, left_cheek, right_cheek, left_periocular, right_periocular]
+  skin_masker: {name: ycrcb, params: {}}
+  min_skin_fraction: 0.5   # ROI invalid below this skin-pixel fraction (occlusion / mask / beard)
+  min_pixels: 50           # ROI invalid with fewer skin pixels
+  ita_every_n_frames: 10   # sample ITA every N frames
+  ita_luminance_range: [60.0, 220.0] # only on well-lit frames (8-bit mean luma)
+
+signals:
+  fs_hz: 30.0              # uniform resampling rate, Hz
+  window_sec: 10.0         # analysis window, s
+  hop_sec: 1.0             # output every hop, s
+  gap_mark_sec: 0.1        # interpolated gaps longer than this are marked
+  max_gap_sec: 0.5         # gaps longer than this make the ROI unusable in the window
+  max_invalid_fraction: 0.3 # drop ROI if invalid in more than this fraction of frames
+
+conditioning:
+  steps:                   # applied in order; remove a step to ablate it
+    - {name: ratio_detrend, params: {trend_cutoff_hz: 0.3}}
+    - {name: bandpass, params: {low_hz: 0.7, high_hz: 3.5, order: 4}}
+
+pulse:
+  classical: [pos, chrom, green]
+  include_combined_roi: true # also run extractors on the pixel-weighted mean of all valid ROIs
+  band_hz: [0.7, 3.5]      # plausible HR band, Hz (42-210 BPM)
+  snr_delta_hz: 0.1        # SNR signal band half-width around peak and 2nd harmonic, Hz
+  snr_floor_db: 0.0        # fusion weight ~ max(SNR - floor, 0)
+
+hr:
+  welch_segment_sec: 8.0   # Welch segment length, s
+  welch_overlap: 0.75      # segment overlap fraction
+  nfft_min: 4096           # zero-padding for a fine frequency grid
+  conf_snr_mid_db: 3.0     # confidence SNR term = 0.5 at this SNR
+  conf_snr_scale_db: 2.0   # confidence SNR term slope
+  conf_rois_full: 3        # this many valid ROIs -> full ROI term
+  min_confidence: 0.0      # below this, withhold HR and report NO_SIGNAL
+
+status:
+  lower_face_rois: [left_cheek, right_cheek] # invalid while others valid -> MASKED_PARTIAL
+
 output:
   sink: jsonl              # registered OutputSink name
   path: null               # output file; null = default location chosen by the script
@@ -42,3 +103,4 @@ synthetic:
   drop_probability: 0.0    # probability of dropping each frame
   timestamp_jitter_sec: 0.0 # timestamp jitter std, s
   seed: 0                  # random seed
+  face_image: null         # optional face image path; pulse modulates its skin pixels

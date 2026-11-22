@@ -24,7 +24,8 @@ Signal model (per frame at time t, per channel c in R, G, B):
     which is why low light hurts SNR.
 
 Limitations (on purpose; this is a test signal, not a face simulator):
-    * No face, so detector/landmark stages need the face-image mode (M1).
+    * Patch mode has no face; use face-image mode (``face_image``) to exercise
+      the detector and landmarker. The face is static apart from translation.
     * A written video file has a constant frame rate. Dropped frames and
       jittered timestamps are therefore stored in the sidecar ``.npz``; the
       in-memory ``SyntheticVideoSource`` yields the true timestamps directly.
@@ -94,18 +95,53 @@ def patch_box(cfg: SyntheticConfig, t_sec: float) -> tuple[int, int, int, int]:
     return x0, y0, x0 + side, y0 + side
 
 
+@dataclass(frozen=True, eq=False)
+class FaceScene:
+    """Face-image mode: the base image (RGB float) and its skin mask."""
+
+    base_rgb: np.ndarray  # (H, W, 3) float64, RGB 0-255
+    skin_mask: np.ndarray  # (H, W) bool, pixels that receive the pulse
+
+
+def load_face_scene(cfg: SyntheticConfig) -> FaceScene | None:
+    """Load ``cfg.face_image`` resized to (width, height); None in patch mode."""
+    if cfg.face_image is None:
+        return None
+    from facevitals.regions.skin import YCrCbSkinMasker
+
+    image = cv2.imread(cfg.face_image, cv2.IMREAD_COLOR)
+    if image is None:
+        raise FileNotFoundError(f"Cannot read synthetic.face_image: {cfg.face_image}")
+    image = cv2.resize(image, (cfg.width, cfg.height), interpolation=cv2.INTER_AREA)
+    skin = YCrCbSkinMasker().mask(image)
+    return FaceScene(image[..., ::-1].astype(np.float64), skin)
+
+
 def render_frame(
-    cfg: SyntheticConfig, t_sec: float, pulse: float, rng: np.random.Generator
+    cfg: SyntheticConfig,
+    t_sec: float,
+    pulse: float,
+    rng: np.random.Generator,
+    face: FaceScene | None = None,
 ) -> tuple[np.ndarray, tuple[int, int, int, int]]:
-    """Render one BGR uint8 frame for time ``t_sec`` and pulse value ``pulse``."""
+    """Render one BGR uint8 frame for time ``t_sec`` and pulse value ``pulse``.
+
+    Patch mode (face is None): skin patch on a flat background.
+    Face mode: the face image, with the pulse applied to its skin pixels only.
+    """
     weights = np.asarray(cfg.pulse_rgb_weights, dtype=np.float64)
     weights = weights / weights.max()
-    skin_rgb = np.asarray(cfg.skin_rgb) * (1.0 + cfg.pulse_amplitude * weights * pulse)
+    gain_rgb = 1.0 + cfg.pulse_amplitude * weights * pulse  # (3,) multiplicative pulse
 
-    scene_rgb = np.empty((cfg.height, cfg.width, 3), dtype=np.float64)
-    scene_rgb[:] = cfg.background_rgb
-    x0, y0, x1, y1 = patch_box(cfg, t_sec)
-    scene_rgb[y0:y1, x0:x1] = skin_rgb
+    if face is None:
+        scene_rgb = np.empty((cfg.height, cfg.width, 3), dtype=np.float64)
+        scene_rgb[:] = cfg.background_rgb
+        x0, y0, x1, y1 = patch_box(cfg, t_sec)
+        scene_rgb[y0:y1, x0:x1] = np.asarray(cfg.skin_rgb) * gain_rgb
+    else:
+        scene_rgb = face.base_rgb.copy()
+        scene_rgb[face.skin_mask] *= gain_rgb
+        x0, y0, x1, y1 = _shift_scene(cfg, scene_rgb, face.skin_mask, t_sec)
 
     flicker = 1.0
     if cfg.flicker_hz > 0:
@@ -120,6 +156,22 @@ def render_frame(
     return np.ascontiguousarray(image_bgr), (x0, y0, x1, y1)
 
 
+def _shift_scene(
+    cfg: SyntheticConfig, scene_rgb: np.ndarray, skin_mask: np.ndarray, t_sec: float
+) -> tuple[int, int, int, int]:
+    """Face mode motion: translate the whole image in place (edges replicated).
+    Returns the bounding box of the (shifted) skin mask."""
+    dx = cfg.motion_amplitude_px * np.sin(2 * np.pi * cfg.motion_hz * t_sec)
+    dy = cfg.motion_amplitude_px * np.cos(2 * np.pi * cfg.motion_hz * t_sec)
+    ys, xs = np.nonzero(skin_mask)
+    box = (int(xs.min() + dx), int(ys.min() + dy), int(xs.max() + 1 + dx), int(ys.max() + 1 + dy))
+    if cfg.motion_amplitude_px > 0:
+        m = np.float32([[1, 0, dx], [0, 1, dy]])
+        size = (cfg.width, cfg.height)
+        scene_rgb[:] = cv2.warpAffine(scene_rgb, m, size, borderMode=cv2.BORDER_REPLICATE)
+    return box
+
+
 def _jpeg_roundtrip(image_bgr: np.ndarray, quality: int) -> np.ndarray:
     ok, buf = cv2.imencode(".jpg", image_bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
@@ -132,8 +184,9 @@ def generate(cfg: SyntheticConfig) -> Iterator[SyntheticSample]:
     rng = np.random.default_rng(cfg.seed)
     t_all = frame_times(cfg, rng)
     p_all = pulse_waveform(t_all, cfg.hr_bpm, cfg.second_harmonic)
+    face = load_face_scene(cfg)
     for index, (t_sec, pulse) in enumerate(zip(t_all, p_all, strict=True)):
-        image, box = render_frame(cfg, float(t_sec), float(pulse), rng)
+        image, box = render_frame(cfg, float(t_sec), float(pulse), rng, face)
         frame = Frame(image_bgr=image, t_sec=float(t_sec), index=index)
         yield SyntheticSample(frame=frame, pulse=float(pulse), patch_xyxy=tuple(map(float, box)))
 

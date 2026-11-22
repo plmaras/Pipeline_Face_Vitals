@@ -1,13 +1,14 @@
-"""Run the pipeline on a video file or live camera.
+"""Run the pipeline on a video file or live camera and write HR records.
 
-M0 scope: read frames, log real timestamps and mean luminance, and report
-timing statistics (frame-rate, gaps). Later milestones extend this script to
-run the full PipelineCore and write HR output records.
+Default: full pipeline (stages 1-9), one JSON line per hop to --out
+(default outputs/<input name>.jsonl), plus per-recording estimates for files.
+--capture-only: M0 behaviour, only log timestamps / luminance / timing stats.
 
 Usage:
     python scripts/run_video.py --input clip.mp4
-    python scripts/run_video.py --input clip.mp4 --debug-dump dumps/run1 --log-every 1
-    python scripts/run_video.py --camera 0 --max-frames 300
+    python scripts/run_video.py --input clip.mp4 --debug-dump dumps/run1
+    python scripts/run_video.py --input clip.mp4 --capture-only --log-every 1
+    python scripts/run_video.py --camera 0 --max-frames 600
 """
 
 from __future__ import annotations
@@ -20,9 +21,12 @@ import numpy as np
 
 from facevitals.core.config import FaceVitalsConfig, config_hash, config_to_dict, load_config
 from facevitals.core.log import get_logger, setup_logging
+from facevitals.core.plugins import load_plugins
+from facevitals.core.registry import OUTPUT_SINKS
 from facevitals.debug.dump import DebugDumper
 from facevitals.io.sources import CameraSource, VideoFileSource, VideoSource
 from facevitals.quality.frame_quality import assess_frame
+from facevitals.runtime.offline import OfflineRunner
 
 _log = get_logger("runtime")
 
@@ -37,6 +41,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-frames", type=int, default=None, help="stop after N frames")
     parser.add_argument("--log-every", type=int, default=30, help="log every N-th frame")
     parser.add_argument("--log-level", default=None, help="override logging.level")
+    parser.add_argument("--out", type=Path, default=None, help="JSON-lines output path")
+    parser.add_argument("--capture-only", action="store_true", help="M0 mode: no pipeline")
     return parser.parse_args(argv)
 
 
@@ -68,6 +74,37 @@ def summarise_timing(t_sec: np.ndarray, nominal_fps: float) -> dict[str, float]:
     }
 
 
+def run_pipeline(args: argparse.Namespace, cfg: FaceVitalsConfig, dumper: DebugDumper) -> None:
+    """Full pipeline; records go to a JSON-lines file and to the log."""
+    load_plugins()
+    stem = args.input.stem if args.input is not None else f"camera{args.camera}"
+    out = args.out or Path(cfg.output.path or f"outputs/{stem}.jsonl")
+    runner = OfflineRunner(cfg)
+    with open_source(args, cfg) as source, OUTPUT_SINKS.create(cfg.output.sink, path=out) as sink:
+        try:
+            result = runner.run(source, dumper=dumper, max_frames=args.max_frames)
+        except KeyboardInterrupt:
+            _log.info("Interrupted by user")
+            return
+        for record in result.records:
+            sink.write(record)
+            if record.hr_bpm is not None or record.t_sec % 5 < cfg.signals.hop_sec:
+                _log.info("%s", record.to_json_dict())
+    est = {
+        "a_median_window_hr_bpm": result.hr_median_bpm,
+        "b_whole_clip_hr_bpm": result.whole_clip.hr.hr_bpm if result.whole_clip else None,
+        "c_final_window_hr_bpm": result.final_window.hr.hr_bpm if result.final_window else None,
+        "ita_deg": result.ita_deg,
+        "locked_fraction": float(result.frame_locked.mean()) if result.frame_locked.size else 0.0,
+    }
+    _log.info("Per-recording estimates: %s", est)
+    dumper.summary("runtime", est)
+    dumper.arrays(
+        "capture", "frames", t_sec=result.frame_t_sec, luminance=result.frame_luminance,
+        locked=result.frame_locked,
+    )  # fmt: skip
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     overrides: dict = {}
@@ -86,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
             "config": config_to_dict(cfg),
         }
     )
+
+    if not args.capture_only:
+        run_pipeline(args, cfg, dumper)
+        return 0
 
     t_list: list[float] = []
     lum_list: list[float] = []

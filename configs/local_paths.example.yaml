@@ -5,8 +5,8 @@ datasets:
   ubfc_rppg: /path/to/UBFC-rPPG/DATASET_2
   pure: /path/to/PURE
   own_clinical:
-    videos: /path/to/own_dataset/videos
-    metadata: /path/to/own_dataset/metadata.xlsx
+    metadata: /path/to/PatientDetails_Normal.xlsx   # only the configured sheet is read
+    videos: /path/to/own_dataset/videos             # files named <ID>.<ext>, e.g. S_N12_Dim_Task2.mp4
 
 models:
   yunet: /path/to/face_detection_yunet.onnx

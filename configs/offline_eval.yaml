@@ -1,0 +1,43 @@
+# Offline evaluation (scripts/evaluate.py). Dataset PATHS live in configs/local_paths.yaml
+# (git-ignored); this file only names the keys to look up.
+
+pipeline_config: configs/default.yaml
+pipeline_overrides:              # M1 baseline report: POS only
+  pulse: {classical: [pos]}
+paths_file: configs/local_paths.yaml
+output_dir: outputs/eval
+
+tolerance_bpm: 5.0               # 'within tolerance' = |err| <= max(5 BPM, 10 %) (verify AAMI EC13 wording)
+tolerance_pct: 10.0
+sync_max_lag_sec: 2.0            # one rPPG-vs-reference offset per recording, searched in +-2 s
+skin_tone_tolerance_bpm: null    # TEAM: set BEFORE looking at results (Section 6.4, condition 2)
+max_recordings: null             # per dataset; use --limit for quick runs
+
+beats:                           # reference beat detection (waveform mode)
+  resample_hz: 100.0
+  ppg_band_hz: [0.7, 3.5]
+  ecg_band_hz: [5.0, 30.0]
+  max_bpm: 210.0
+  min_bpm: 40.0
+  prominence_std: 0.3
+  min_beats: 3
+
+datasets:
+  - name: ubfc_rppg
+    path_params: {root: datasets.ubfc_rppg}
+    subgroup_columns: [ita_stratum]
+  - name: pure
+    path_params: {root: datasets.pure}
+    subgroup_columns: [setup, ita_stratum]
+  - name: own_clinical
+    path_params:
+      metadata_path: datasets.own_clinical.metadata
+      videos_dir: datasets.own_clinical.videos
+    params:
+      sheet: Normal              # the 'Abnormal' sheet has broken IDs; see docs/DATASET_NOTES.md
+      subject_regex: '^(S_N\d+)_'
+      lighting_regex: '_(Dim|Med|Bright)_'
+      age_edges: [0, 18, 40, 60, 200]
+      age_labels: ['<18', '18-39', '40-59', '60+']
+      health_flag_keywords: [arrhythm, atrial fib, palpitation, palipitation, heart problem, cardiac, dcm, lv dysfunction]
+    subgroup_columns: [gender, age_group, skin_tone, ita_stratum, protocol, lighting, ward, health_flag]

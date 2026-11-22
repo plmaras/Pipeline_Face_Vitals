@@ -121,6 +121,9 @@ class SyntheticConfig:
     drop_probability: float = 0.0  # probability that a frame is dropped (0-1)
     timestamp_jitter_sec: float = 0.0  # std of Gaussian jitter on frame timestamps, s
     seed: int = 0  # random seed (deterministic runs)
+    # Optional face image: if set, the frame is this image (resized) and the pulse
+    # modulates its skin pixels (YCrCb mask) instead of a drawn patch.
+    face_image: str | None = None
 
     def __post_init__(self) -> None:
         _require(20.0 <= self.hr_bpm <= 240.0, "synthetic.hr_bpm must be in [20, 240]")
@@ -133,10 +136,160 @@ class SyntheticConfig:
 
 
 @dataclass(frozen=True)
+class PluginConfig:
+    """Selects a registered plug-in by name and passes ``params`` to its constructor."""
+
+    name: str
+    params: dict[str, Any] = field(default_factory=dict)
+
+
+# ---- Stage 2 ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TrackerConfig:
+    """Kalman box tracker with IoU + Hungarian association (SORT-style)."""
+
+    iou_min: float = 0.2  # minimum IoU for a detection-to-track match (0-1)
+    max_misses: int = 15  # frames a track may go unmatched before it is deleted
+    min_hits: int = 3  # matched frames before a track counts as confirmed
+    # Kalman noise (pixel^2 units on centre/scale). Values follow SORT (Bewley et al. 2016).
+    process_noise: float = 1.0
+    measurement_noise: float = 10.0
+
+
+@dataclass(frozen=True)
+class TargetLockConfig:
+    """Target designation and lock state machine."""
+
+    stable_frames: int = 5  # a face must be tracked this many frames before locking
+    # Candidate score = area_fraction_norm - center_weight * distance_from_centre_norm
+    center_weight: float = 0.5
+    # Target unmatched for longer than this (s) -> LOST, buffers reset (hard rule 3).
+    t_hold_sec: float = 1.0
+
+
+@dataclass(frozen=True)
+class SubjectConfig:
+    detector: PluginConfig = field(
+        default_factory=lambda: PluginConfig(
+            "yunet", {"model_path": "models/face_detection_yunet.onnx", "score_thresh": 0.6}
+        )
+    )
+    # Run the detector every N frames; always when no target is locked or it went unmatched.
+    detect_every_n: int = 1
+    tracker: TrackerConfig = field(default_factory=TrackerConfig)
+    lock: TargetLockConfig = field(default_factory=TargetLockConfig)
+
+    def __post_init__(self) -> None:
+        _require(self.detect_every_n >= 1, "subject.detect_every_n must be >= 1")
+
+
+# ---- Stage 3 / 4 -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GeometryConfig:
+    landmarker: PluginConfig = field(
+        default_factory=lambda: PluginConfig(
+            "mediapipe_facemesh", {"model_path": "models/face_landmarker.task"}
+        )
+    )
+
+
+@dataclass(frozen=True)
+class RegionsConfig:
+    # ROI names from facevitals/regions/roi_definitions.py.
+    rois: tuple[str, ...] = (
+        "forehead",
+        "left_cheek",
+        "right_cheek",
+        "left_periocular",
+        "right_periocular",
+    )
+    skin_masker: PluginConfig = field(default_factory=lambda: PluginConfig("ycrcb", {}))
+    # ROI is invalid if less than this fraction of its pixels are skin (occlusion, beard, mask).
+    min_skin_fraction: float = 0.5
+    min_pixels: int = 50  # ROI is invalid with fewer skin pixels than this
+    # ITA (skin-tone angle) is sampled every N frames, only on well-lit frames.
+    ita_every_n_frames: int = 10
+    ita_luminance_range: tuple[float, float] = (60.0, 220.0)  # 8-bit mean luma
+
+
+# ---- Stages 5-8 ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SignalsConfig:
+    fs_hz: float = 30.0  # uniform resampling rate for traces, Hz
+    window_sec: float = 10.0  # analysis window length, s
+    hop_sec: float = 1.0  # time between windows / output records, s
+    # Interpolated gaps longer than gap_mark_sec are marked; longer than max_gap_sec
+    # make the ROI unusable in that window.
+    gap_mark_sec: float = 0.1
+    max_gap_sec: float = 0.5
+    # An ROI is dropped from a window if it was invalid in more than this fraction of frames.
+    max_invalid_fraction: float = 0.3
+
+    def __post_init__(self) -> None:
+        _require(self.fs_hz > 0 and self.window_sec > 0 and self.hop_sec > 0, "signals > 0")
+        _require(self.max_gap_sec >= self.gap_mark_sec, "signals.max_gap_sec >= gap_mark_sec")
+
+
+def _default_conditioning_steps() -> list[PluginConfig]:
+    return [
+        PluginConfig("ratio_detrend", {"trend_cutoff_hz": 0.3}),
+        PluginConfig("bandpass", {"low_hz": 0.7, "high_hz": 3.5, "order": 4}),
+    ]
+
+
+@dataclass(frozen=True)
+class ConditioningConfig:
+    # Ordered list of steps (facevitals/signals/conditioner.py). Remove a step to ablate it.
+    steps: list[PluginConfig] = field(default_factory=_default_conditioning_steps)
+
+
+@dataclass(frozen=True)
+class PulseConfig:
+    classical: tuple[str, ...] = ("pos", "chrom", "green")  # TRACE_EXTRACTORS names
+    # Also run the extractors on the pixel-weighted mean of all valid ROIs.
+    include_combined_roi: bool = True
+    band_hz: tuple[float, float] = (0.7, 3.5)  # plausible HR band, Hz (42-210 BPM)
+    snr_delta_hz: float = 0.1  # half-width around the peak and its 2nd harmonic for SNR, Hz
+    snr_floor_db: float = 0.0  # fusion weight ~ max(SNR - floor, 0); 0 dB per the design
+
+
+@dataclass(frozen=True)
+class HrConfig:
+    welch_segment_sec: float = 8.0  # Welch segment length (<= window), s
+    welch_overlap: float = 0.75  # segment overlap fraction
+    nfft_min: int = 4096  # zero-padding for a fine frequency grid
+    # Confidence = sigmoid((SNR - snr_mid_db) / snr_scale_db) * min(1, n_valid_rois / rois_full)
+    conf_snr_mid_db: float = 3.0
+    conf_snr_scale_db: float = 2.0
+    conf_rois_full: int = 3
+    min_confidence: float = 0.0  # below this, HR is withheld and NO_SIGNAL is reported
+
+
+@dataclass(frozen=True)
+class StatusConfig:
+    # MASKED_PARTIAL: one of these ROIs is invalid while at least one other ROI is valid.
+    lower_face_rois: tuple[str, ...] = ("left_cheek", "right_cheek")
+
+
+@dataclass(frozen=True)
 class FaceVitalsConfig:
     """Top-level configuration. One field per section."""
 
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    subject: SubjectConfig = field(default_factory=SubjectConfig)
+    geometry: GeometryConfig = field(default_factory=GeometryConfig)
+    regions: RegionsConfig = field(default_factory=RegionsConfig)
+    signals: SignalsConfig = field(default_factory=SignalsConfig)
+    conditioning: ConditioningConfig = field(default_factory=ConditioningConfig)
+    pulse: PulseConfig = field(default_factory=PulseConfig)
+    hr: HrConfig = field(default_factory=HrConfig)
+    status: StatusConfig = field(default_factory=StatusConfig)
     output: OutputConfig = field(default_factory=OutputConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     debug: DebugConfig = field(default_factory=DebugConfig)
@@ -161,6 +314,11 @@ def load_config(path: str | Path | None = None, overrides: dict | None = None) -
             data = yaml.safe_load(fh) or {}
     data = _deep_merge(data, overrides or {})
     return _build(FaceVitalsConfig, data, "config")
+
+
+def build_dataclass(cls: type, data: dict, path: str = "config") -> Any:
+    """Strictly build any config dataclass from a dict (used by the eval config)."""
+    return _build(cls, data, path)
 
 
 def config_to_dict(cfg: Any) -> dict:
@@ -217,6 +375,10 @@ def _convert(tp: Any, value: Any, path: str) -> Any:
         if len(non_none) != 1:
             raise ConfigError(f"{path}: unsupported union type {tp}")
         return _convert(non_none[0], value, path)
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:  # tuple[X, ...]
+        if not isinstance(value, (list, tuple)):
+            raise ConfigError(f"{path}: expected a list, got {value!r}")
+        return tuple(_convert(args[0], v, f"{path}[{i}]") for i, v in enumerate(value))
     if origin is tuple:
         if not isinstance(value, (list, tuple)) or len(value) != len(args):
             raise ConfigError(f"{path}: expected a list of {len(args)} values, got {value!r}")
