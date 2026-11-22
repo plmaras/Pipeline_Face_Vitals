@@ -1,0 +1,14 @@
+# Copy to configs/local_paths.yaml (git-ignored) and fill in your machine's paths.
+# Never commit the real file: our clinical dataset is patient health data.
+
+datasets:
+  ubfc_rppg: /path/to/UBFC-rPPG/DATASET_2
+  pure: /path/to/PURE
+  own_clinical:
+    videos: /path/to/own_dataset/videos
+    metadata: /path/to/own_dataset/metadata.xlsx
+
+models:
+  yunet: /path/to/face_detection_yunet.onnx
+  open_rppg_root: /path/to/open-rppg     # for the JAX FacePhys model (M3)
+  rppg_toolbox_root: /path/to/rPPG-Toolbox  # for PyTorch models (M3)

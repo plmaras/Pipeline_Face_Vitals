@@ -1,0 +1,44 @@
+# FaceVitals default configuration.
+# Mirrors the dataclass defaults in facevitals/core/config.py (a unit test checks this).
+# Copy this file and change values for experiments; unknown keys are errors.
+
+capture:
+  camera_index: 0          # OpenCV device index (live camera only)
+  camera_width: 1280       # requested resolution, pixels (driver may differ; logged)
+  camera_height: 720
+  camera_fps: 30.0         # requested frame rate, Hz; timestamps always come from the real clock
+  gap_warn_periods: 1.5    # timestamp step > this many nominal periods is logged as a gap
+
+output:
+  sink: jsonl              # registered OutputSink name
+  path: null               # output file; null = default location chosen by the script
+
+logging:
+  level: INFO              # INFO = state changes/summaries, DEBUG = per-frame details
+  stage_levels: {}         # per-stage overrides, e.g. {capture: DEBUG}
+
+debug:
+  dump_dir: null           # per-stage dumps directory; null = off (or use --debug-dump)
+
+synthetic:
+  hr_bpm: 72.0             # true heart rate, BPM
+  duration_sec: 20.0       # clip length, s
+  fps: 30.0                # nominal frame rate, Hz
+  width: 320               # pixels
+  height: 240              # pixels
+  patch_fraction: 0.5      # skin patch side / frame side
+  skin_rgb: [190.0, 140.0, 115.0]       # mean skin colour, RGB 0-255
+  background_rgb: [60.0, 60.0, 60.0]    # background colour, RGB 0-255
+  pulse_amplitude: 0.005   # relative modulation in the strongest channel (0.5 %)
+  pulse_rgb_weights: [0.33, 0.77, 0.53] # blood-volume-pulse signature (de Haan & van Leest 2014)
+  second_harmonic: 0.25    # relative 2nd-harmonic amplitude
+  noise_std: 2.0           # Gaussian sensor noise std, 8-bit units
+  flicker_hz: 0.0          # illumination flicker frequency, Hz (0 = off)
+  flicker_amplitude: 0.0   # relative flicker amplitude
+  motion_amplitude_px: 0.0 # patch translation amplitude, pixels
+  motion_hz: 0.2           # patch translation frequency, Hz
+  light_gain: 1.0          # brightness multiplier (<1 = low light)
+  jpeg_quality: null       # per-frame JPEG quality 1-100, null = off
+  drop_probability: 0.0    # probability of dropping each frame
+  timestamp_jitter_sec: 0.0 # timestamp jitter std, s
+  seed: 0                  # random seed
