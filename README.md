@@ -66,3 +66,4 @@ scripts/                run_video.py, make_synthetic.py, evaluate.py
 configs/                default.yaml, offline_eval.yaml, local_paths.example.yaml
 docs/                   STAGES.md, DESIGN_NOTES.md, DATASET_NOTES.md
 ```
+# Pipeline_Face_Vitals
