@@ -34,7 +34,7 @@ ROI_POLYGONS: dict[str, tuple[int, ...]] = {
 }  # fmt: skip
 
 SHORT_NAMES = {"forehead": "F", "left_cheek": "LC", "right_cheek": "RC",
-               "left_periocular": "LP", "right_periocular": "RP"}  # fmt: skip
+               "left_periocular": "LP", "right_periocular": "RP", "face": "FACE"}  # fmt: skip
 
 
 @dataclass

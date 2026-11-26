@@ -1,0 +1,27 @@
+# Training / fine-tuning a deep model on our clinical videos (scripts/train.py).
+# Paths to the sheet and videos come from configs/local_paths.yaml; dataset columns from configs/eval.yaml.
+
+model: efficientphys            # efficientphys or physnet
+init_weights: models/deep/UBFC-rPPG_EfficientPhys.pth   # start from pretrained weights; null = from scratch
+device: auto                    # auto = cuda, else Apple mps, else cpu
+
+cache_dir: outputs/cache        # face crops are extracted once per video and stored here
+output_dir: outputs/train       # one folder per run: best.pth, last.pth, log.csv, split.json
+
+split:                          # BY SUBJECT: no person appears in two parts
+  val_fraction: 0.15            # used to pick the best epoch
+  test_fraction: 0.20           # never used in training; evaluate on it at the end
+  seed: 0
+  # file: outputs/train/<run>/split.json   # reuse an earlier split to compare models fairly
+
+clip_sec: 10.0                  # length of one training clip (s)
+clips_per_video: 8              # random clips per training video per epoch
+epochs: 20
+batch_size: 4
+lr: 1.0e-4                      # small: we fine-tune pretrained weights
+weight_decay: 1.0e-4
+flip: true                      # random horizontal flip (a mirrored face has the same pulse)
+
+loss:                           # spectral loss: the clip's pulse spectrum must peak at the device PR
+  bpm_range: [40, 180]
+  sigma_bpm: 3.0                # width of the target peak (the device value is not exact)

@@ -58,25 +58,44 @@ class Pipeline:
         self.roi_fn = roi_fn or measure_rois
         self.buffer = TraceBuffer()
         self.last_result: HrResult | None = None
+        # Deep models (optional): they need the face crop of every frame.
+        self.deep_models = []
+        if cfg.deep.models:
+            from facevitals.deep import DeepModel, FaceCropper
+
+            self.deep_models = [
+                DeepModel(m["name"], m.get("weights"), cfg.deep.device) for m in cfg.deep.models
+            ]
+            self.cropper = FaceCropper(cfg.deep.box_scale, cfg.deep.box_move_tolerance, cfg.deep.crop_size)
         self.reset()
 
     def reset(self) -> None:
         """Call before a new video."""
         self.face.reset()
-        self.buffer.reset()
+        self._clear_buffers()
         self.next_output_t: float | None = None
         self.ita_samples: list[float] = []
         self.locked = False
         self.n_frames = 0
 
+    def _clear_buffers(self) -> None:
+        self.buffer.reset()
+        self.crop_t: list[float] = []
+        self.crops: list[np.ndarray] = []
+        if self.deep_models:
+            self.cropper.reset()
+
     def push_frame(self, image_bgr: np.ndarray, t_sec: float) -> HrRecord | None:
         face = self.face.step(image_bgr, t_sec)
         if face.reset:
-            self.buffer.reset()  # new or lost target: never mix two faces' signals
+            self._clear_buffers()  # new or lost target: never mix two faces' signals
         self.locked = face.locked
         if face.locked:
             samples, skin_pixels = self.roi_fn(image_bgr, face.landmarks, self.cfg.roi)
             self.buffer.add(t_sec, samples)
+            if self.deep_models:
+                self.crop_t.append(t_sec)
+                self.crops.append(self.cropper.crop(image_bgr, face.box))
             if self._want_ita(image_bgr):
                 ita = ita_from_pixels(skin_pixels)
                 if ita is not None:
@@ -103,7 +122,8 @@ class Pipeline:
         checked = [r for r in self.cfg.roi.masked_check if r in self.cfg.roi.names]
         if usable and any(r not in usable for r in checked):
             flags.append("MASKED_PARTIAL")
-        rois = "+".join(SHORT_NAMES.get(r, r) for r in self.cfg.roi.names if r in result.rois_used)
+        order = [*self.cfg.roi.names, "face"]
+        rois = "+".join(SHORT_NAMES.get(r, r) for r in order if r in result.rois_used)
         return HrRecord(t_sec, result.hr_bpm, result.confidence, flags or ["OK"], rois)
 
     def analyze(self, t_end: float, window_sec: float) -> HrResult:
@@ -111,7 +131,19 @@ class Pipeline:
         s = self.cfg.signals
         self.last_window = self.buffer.window(t_end, window_sec, s)
         traces = {roi: condition(rgb, s) for roi, rgb in self.last_window.traces.items()}
-        return estimate_hr(traces, self.last_window.pixels, self.cfg.pulse, s.fs_hz, s.band_hz)
+        deep_pulses = self._deep_pulses(self.last_window.t_sec) if self.deep_models else {}
+        return estimate_hr(traces, self.last_window.pixels, self.cfg.pulse, s.fs_hz, s.band_hz, deep_pulses)
+
+    def _deep_pulses(self, grid: np.ndarray) -> dict[str, np.ndarray]:
+        """Run every deep model on the face crops of this window (resampled to the grid)."""
+        from facevitals.deep import frames_on_grid
+
+        clip, reason = frames_on_grid(np.asarray(self.crop_t), np.asarray(self.crops), grid,
+                                      self.cfg.signals.max_gap_sec)  # fmt: skip
+        if clip is None:
+            self.last_window.dropped["face"] = reason
+            return {}
+        return {m.name: m.predict(clip) for m in self.deep_models}
 
     def _want_ita(self, image_bgr: np.ndarray) -> bool:
         lo, hi = self.cfg.ita.luminance_range

@@ -186,11 +186,12 @@ class FaceTracker:
         """New video: forget all faces (models stay loaded)."""
         self.tracker.reset()
 
-    def step(self, image_bgr: np.ndarray, t_sec: float) -> FaceResult:
+    def step(self, image_bgr: np.ndarray, t_sec: float, with_landmarks: bool = True) -> FaceResult:
+        """with_landmarks=False skips MediaPipe (faster; enough for deep-model face crops)."""
         boxes = [box for box, _ in self.detector.detect(image_bgr)]
         h, w = image_bgr.shape[:2]
         target, reset = self.tracker.update(boxes, t_sec, (w, h))
         if target is None:
             return FaceResult(locked=False, reset=reset)
-        landmarks = self.landmarker.landmarks(image_bgr, target.box)
+        landmarks = self.landmarker.landmarks(image_bgr, target.box) if with_landmarks else None
         return FaceResult(True, target.box, target.track_id, landmarks, reset)

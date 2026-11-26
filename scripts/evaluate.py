@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import logging
 import subprocess
 from pathlib import Path
@@ -32,17 +33,29 @@ def main() -> None:
     ap.add_argument("--eval-config", type=Path, default=REPO_ROOT / "configs/eval.yaml")
     ap.add_argument("--paths", type=Path, default=REPO_ROOT / "configs/local_paths.yaml")
     ap.add_argument("--limit", type=int, help="only the first N recordings that have a video")
+    ap.add_argument("--split", type=Path, help="split.json from scripts/train.py")
+    ap.add_argument("--subset", default="test", help="which part of --split to evaluate (default: test)")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="change a pipeline setting, e.g. --set pulse.methods='[pos]'")  # fmt: skip
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         datefmt="%H:%M:%S")  # fmt: skip
 
-    ecfg = to_namespace(yaml.safe_load(args.eval_config.read_text()))
+    raw = yaml.safe_load(args.eval_config.read_text())
+    ecfg = to_namespace(raw)
     paths = yaml.safe_load(args.paths.read_text()) if args.paths.is_file() else {}
     if not paths.get("metadata"):
         raise SystemExit(f"Set 'metadata' (and 'videos') in {args.paths}; see local_paths.example.yaml")
-    cfg = load_config(overrides=vars_dict(ecfg.pipeline_overrides))
+    overrides = raw.get("pipeline_overrides") or {}
+    for item in args.set:
+        overrides = merge_dotted(overrides, item)
+    cfg = load_config(overrides=overrides)
 
     rows = load_recordings(paths["metadata"], paths.get("videos"), ecfg.dataset)
+    if args.split:  # only recordings of subjects the model was NOT trained on
+        keep = set(json.loads(args.split.read_text())[args.subset])
+        rows = [r for r in rows if r["rec_id"] in keep]
+        log.info("evaluating the '%s' part of %s: %d recordings", args.subset, args.split, len(rows))
     with_video = [r for r in rows if r["video"] is not None]
     todo = with_video[: args.limit]
     for row in rows:
@@ -69,15 +82,23 @@ def main() -> None:
         r["video"] = r["video"].name if r["video"] is not None else None  # no full paths in reports
 
     add_subject_ita(rows, ecfg.report.well_lit)
+    deep = [f"{m['name']} ({Path(m.get('weights') or 'random init').name})" for m in cfg.deep.models]
     stamp = {"date": dt.datetime.now().isoformat(timespec="seconds"), "git": git_commit(),
-             "config_hash": config_hash(cfg), "methods": ", ".join(cfg.pulse.methods)}  # fmt: skip
+             "config_hash": config_hash(cfg), "methods": ", ".join([*cfg.pulse.methods, *deep])}  # fmt: skip
     out_dir = Path(ecfg.output_dir) / f"{dt.datetime.now():%Y%m%d_%H%M%S}_{stamp['config_hash']}"
     print(f"\nReport: {write_report(rows, out_dir, ecfg.report, stamp)}")
 
 
-def vars_dict(ns) -> dict:
-    """SimpleNamespace -> plain dict (for pipeline_overrides)."""
-    return {k: vars_dict(v) if hasattr(v, "__dict__") else v for k, v in vars(ns).items()}
+def merge_dotted(overrides: dict, item: str) -> dict:
+    """'deep.device=cpu' -> overrides['deep']['device'] = 'cpu' (value parsed as YAML)."""
+    key, _, value = item.partition("=")
+    node = overrides = dict(overrides)
+    *parents, last = key.strip().split(".")
+    for p in parents:
+        node[p] = dict(node.get(p) or {})
+        node = node[p]
+    node[last] = yaml.safe_load(value)
+    return overrides
 
 
 def git_commit() -> str:

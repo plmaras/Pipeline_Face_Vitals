@@ -13,6 +13,9 @@
 9. **Within tolerance** = max(5 BPM, 10 %), the usual summary of ANSI/AAMI EC13. Check the exact wording before quoting it.
 10. **Tracker without Kalman** (simplification): faces are matched by box overlap every frame. Add a Kalman filter when we test crossing faces (competition condition 3).
 
+11. **Deep models in PyTorch (rPPG-Toolbox)**, not open-rppg's JAX/Keras: one framework for both inference and training, and the toolbox's pretrained `.pth` weights load unchanged into `deep_models.py`. Preprocessing copies the toolbox's: face box ×1.5, 72×72 `INTER_AREA`, RGB, Standardized (EfficientPhys) or DiffNormalized (PhysNet). Outputs are pulse derivatives, so they are integrated with `cumsum`. Licence: Responsible AI License v1.1 (kept in `models/deep/`); PhysNet is research-only.
+12. **Training loss without waveforms.** Our labels are one PR per video. The loss is the cross-entropy between the clip's normalised power spectrum (40–180 BPM, 1 BPM bins) and a Gaussian (σ 3 BPM) at the PR. This assumes a roughly constant HR within a recording.
+
 ## Open tuning items (need labelled data, do not tune by eye)
 
 - On real videos many windows give SNR < 0 dB → `NO_SIGNAL`. Causes seen: camera white-balance drift (up to 8 %) and brightness jumps (3–4 %), both 10× the pulse. Our POS gave the same per-window HR as rPPG-Toolbox's POS on the same data in most windows. Candidates to tune with `scripts/evaluate.py`: `pulse.snr_delta_hz` (0.1 Hz is narrow for 8 s Welch segments, whose peak is ±0.25 Hz wide), `pulse.snr_floor_db`, `signals.trend_cutoff_hz`.

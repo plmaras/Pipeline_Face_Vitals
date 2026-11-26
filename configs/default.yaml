@@ -47,6 +47,14 @@ pulse:
   conf_snr_scale_db: 2.0
   conf_rois_full: 3
 
+deep:                        # deep rPPG models (PyTorch); their pulse joins the candidates above
+  models: []                 # e.g. [{name: efficientphys, weights: models/deep/UBFC-rPPG_EfficientPhys.pth}]
+                             # names: efficientphys, physnet. weights: a .pth (pretrained or ours)
+  device: auto               # auto = cuda, else Apple mps, else cpu
+  box_scale: 1.5             # face box enlarged like in rPPG-Toolbox training
+  box_move_tolerance: 0.02   # move the crop only if the face moved > 2 % of the box size
+  crop_size: 72              # pixels (both models were trained on 72 x 72)
+
 ita:                         # skin-tone angle (ITA), sampled on some frames
   every_n_frames: 10
   luminance_range: [60.0, 220.0]  # only frames this bright (8-bit mean luma)

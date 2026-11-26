@@ -100,23 +100,33 @@ class HrResult:
     fused: np.ndarray | None = None
 
 
-def estimate_hr(traces: dict[str, np.ndarray], pixels: dict[str, float], cfg: SimpleNamespace,
-                fs_hz: float, band_hz) -> HrResult:  # fmt: skip
-    """traces: {roi: (T, 3) conditioned RGB}. Returns the fused HR estimate."""
-    if not traces:
+def estimate_hr(
+    traces: dict[str, np.ndarray],
+    pixels: dict[str, float],
+    cfg: SimpleNamespace,
+    fs_hz: float,
+    band_hz,
+    deep_pulses: dict[str, np.ndarray] | None = None,
+) -> HrResult:
+    """traces: {roi: (T, 3) conditioned RGB}; deep_pulses: {model name: (T,) pulse from the
+    face crop}. Every classical method x ROI and every deep model is one candidate."""
+    deep_pulses = deep_pulses or {}
+    if not traces and not deep_pulses:
         return HrResult(None, 0.0)
     inputs = dict(traces)
     if cfg.combined_roi and len(traces) >= 2:
         w = np.array([pixels[r] for r in traces])
         inputs["combined"] = np.tensordot(w / w.sum(), np.stack(list(traces.values())), axes=1)
 
+    raw_signals = [(method, roi, METHODS[method](rgb, fs_hz)) for roi, rgb in inputs.items()
+                   for method in cfg.methods]  # fmt: skip
+    raw_signals += [(name, "face", pulse) for name, pulse in deep_pulses.items()]
     signals, cands = [], []
-    for roi, rgb in inputs.items():
-        for method in cfg.methods:
-            s = bandpass(METHODS[method](rgb, fs_hz), fs_hz, band_hz)  # re-limit to the HR band
-            signals.append((s - s.mean()) / (s.std() or 1.0))
-            cands.append({"method": method, "roi": roi,
-                          "snr_db": snr_db(*spectrum(s, fs_hz, cfg), band_hz, cfg.snr_delta_hz)})  # fmt: skip
+    for method, roi, raw in raw_signals:
+        s = bandpass(raw, fs_hz, band_hz)  # re-limit to the HR band
+        signals.append((s - s.mean()) / (s.std() or 1.0))
+        cands.append({"method": method, "roi": roi,
+                      "snr_db": snr_db(*spectrum(s, fs_hz, cfg), band_hz, cfg.snr_delta_hz)})  # fmt: skip
 
     raw = np.array([max(c["snr_db"] - cfg.snr_floor_db, 0.0) for c in cands])
     raw[~np.isfinite(raw)] = 0.0
@@ -136,7 +146,7 @@ def estimate_hr(traces: dict[str, np.ndarray], pixels: dict[str, float], cfg: Si
     if "combined" in used:
         used |= set(traces)
     used.discard("combined")
-    conf = confidence(fused_snr, len(traces), cfg)
+    conf = confidence(fused_snr, len(traces) + ("face" in used), cfg)  # the deep crop counts as one region
     hr = 60.0 * peak_hz(freqs, power, band_hz)
     return HrResult(hr, conf, fused_snr, sorted(used), cands, fused)
 
