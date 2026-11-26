@@ -98,6 +98,7 @@ class HrResult:
     rois_used: list[str] = field(default_factory=list)
     candidates: list[dict] = field(default_factory=list)  # method, roi, snr_db, weight
     fused: np.ndarray | None = None
+    signals: list[np.ndarray] = field(default_factory=list)  # each candidate's pulse (same order)
 
 
 def estimate_hr(
@@ -133,7 +134,7 @@ def estimate_hr(
     if raw.sum() <= 0:
         for c in cands:
             c["weight"] = 0.0
-        return HrResult(None, 0.0, candidates=cands)
+        return HrResult(None, 0.0, candidates=cands, signals=signals)
     weights = raw / raw.sum()
     best = signals[int(np.argmax(weights))]
     fused = sum(w * (s if s @ best >= 0 else -s) for w, s in zip(weights, signals, strict=True))
@@ -148,7 +149,7 @@ def estimate_hr(
     used.discard("combined")
     conf = confidence(fused_snr, len(traces) + ("face" in used), cfg)  # the deep crop counts as one region
     hr = 60.0 * peak_hz(freqs, power, band_hz)
-    return HrResult(hr, conf, fused_snr, sorted(used), cands, fused)
+    return HrResult(hr, conf, fused_snr, sorted(used), cands, fused, signals)
 
 
 def confidence(snr: float, n_rois: int, cfg: SimpleNamespace) -> float:
@@ -156,3 +157,51 @@ def confidence(snr: float, n_rois: int, cfg: SimpleNamespace) -> float:
     several skin regions -> close to 1; noisy or few regions (mask, occlusion) -> lower."""
     snr_term = 1.0 / (1.0 + np.exp(-(min(snr, 1e3) - cfg.conf_snr_mid_db) / cfg.conf_snr_scale_db))
     return float(snr_term * min(1.0, n_rois / cfg.conf_rois_full))
+
+
+# ---------------------------------------------------------------- plot
+def plot_pulse(result: HrResult, fs_hz: float, cfg: SimpleNamespace, band_hz, path, title: str = ""):
+    """Save a picture of one window: top = pulse waves over time, bottom = spectrum with the HR.
+
+    Thin lines: the 3 candidates with the most weight. Thick line: the fused pulse.
+    A good window shows waves that line up, and one clear peak in the spectrum.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6))
+    order = sorted(range(len(result.candidates)), key=lambda i: -result.candidates[i].get("weight", 0))[:3]
+    if result.fused is not None:
+        ref = result.fused
+    elif result.signals:
+        ref = result.signals[order[0]]
+    else:
+        ref = None
+    t = np.arange(len(ref)) / fs_hz if ref is not None else []
+    for i in order:
+        c, sig = result.candidates[i], result.signals[i]
+        sig = sig if ref is None or sig @ ref >= 0 else -sig  # same sign as the fused pulse
+        ax1.plot(t, sig, lw=0.8, alpha=0.7, label=f"{c['method']} / {c['roi']}  SNR {c['snr_db']:.1f} dB")
+    if result.fused is not None:
+        fused = result.fused / (result.fused.std() or 1.0)
+        ax1.plot(t, fused, "k", lw=2, label="fused")
+        freqs, power = spectrum(fused, fs_hz, cfg)
+        keep = (freqs >= band_hz[0]) & (freqs <= band_hz[1])
+        ax2.plot(60 * freqs[keep], power[keep] / power[keep].max(), "k")
+        ax2.axvline(result.hr_bpm, color="r", ls="--", label=f"HR {result.hr_bpm:.1f} BPM")
+        quality = f"SNR {result.snr_db:.1f} dB, confidence {result.confidence:.2f}"
+        half = 60 * cfg.snr_delta_hz
+        ax2.axvspan(result.hr_bpm - half, result.hr_bpm + half, color="r", alpha=0.15, label=quality)
+        ax2.legend(loc="upper right")
+    else:
+        msg = "NO_SIGNAL: no candidate above the SNR floor"
+        ax2.text(0.5, 0.5, msg, ha="center", transform=ax2.transAxes)
+    ax1.set(xlabel="time in window (s)", ylabel="pulse (normalised)", title=title)
+    ax1.legend(loc="upper right", fontsize=8)
+    ax2.set(xlabel="heart rate (BPM)", ylabel="power (relative)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+    return path

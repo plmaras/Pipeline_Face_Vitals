@@ -3,6 +3,7 @@
     python scripts/run_video.py --input Test-Videos/S_N1_Resting.mov
     python scripts/run_video.py --input clip.mp4 --config my.yaml --debug
     python scripts/run_video.py --camera 0 --seconds 30
+    python scripts/run_video.py --input clip.mp4 --plot   # + picture of the pulse (last 10 s)
 
 Prints one line per second and the per-video estimates. Writes
 outputs/<name>.jsonl (one record per second). --debug also writes
@@ -19,7 +20,8 @@ import logging
 from pathlib import Path
 
 from facevitals.config import load_config
-from facevitals.pipeline import process_video
+from facevitals.pipeline import Pipeline, process_video
+from facevitals.pulse import plot_pulse
 from facevitals.video import read_camera
 
 
@@ -31,6 +33,7 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=30.0, help="camera: how long to record")
     ap.add_argument("--config", type=Path, help="YAML with settings to change")
     ap.add_argument("--debug", action="store_true", help="also write per-window details")
+    ap.add_argument("--plot", action="store_true", help="save a picture of the pulse in the last 10 s")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -40,7 +43,8 @@ def main() -> None:
     if args.camera is not None:
         cam = read_camera(args.camera)
         frames = itertools.takewhile(lambda f: f[1] <= args.seconds, cam)
-    result = process_video(args.input, cfg, frames=frames)
+    pipe = Pipeline(cfg)
+    result = process_video(args.input, cfg, pipeline=pipe, frames=frames)
 
     out = Path("outputs") / f"{name}.jsonl"
     out.parent.mkdir(exist_ok=True)
@@ -58,6 +62,12 @@ def main() -> None:
           f"ITA {fmt(result.ita_deg)} deg | face locked {100 * result.locked_fraction:.0f} % "
           f"of frames")  # fmt: skip
     print(f"Records: {out}")
+    if args.plot and pipe.buffer.t:
+        s = cfg.signals
+        last = pipe.analyze(pipe.buffer.t[-1], s.window_sec)
+        path = plot_pulse(last, s.fs_hz, cfg.pulse, s.band_hz, out.with_suffix(".pulse.png"),
+                          title=f"{name}: last {s.window_sec:.0f} s")  # fmt: skip
+        print(f"Pulse plot: {path}")
 
 
 if __name__ == "__main__":
