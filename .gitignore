@@ -5,15 +5,20 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Local, never committed (Section 6.2: patient data and machine-specific paths)
+# Patient data and machine-specific paths: NEVER commit
 configs/local_paths.yaml
+Test-Videos/
+*.MOV
+*.MP4
+*.jpg
+*.jpeg
 
-# Model weights: downloaded, never committed (see README: Models)
+# Model weights: downloaded, never committed (see README: Setup)
 models/
 
 # Generated outputs: videos, dumps, reports
 outputs/
-dumps/
+
 *.avi
 *.mp4
 *.mov

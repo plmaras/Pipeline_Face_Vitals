@@ -4,40 +4,33 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "facevitals"
-version = "0.0.1"
+version = "0.1.0"
 description = "Heart-rate estimation from RGB facial video (rPPG) for IEEE SP Cup 2027 FaceVitals"
 requires-python = ">=3.10"
-# Core dependencies only. Heavy, optional libraries (mediapipe, torch, jax,
-# onnxruntime) are added as extras in later milestones and imported lazily
-# inside their plug-ins, so the core always installs on a Raspberry Pi.
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
     "opencv-python>=4.8",
     "pyyaml>=6.0",
+    "mediapipe>=0.10.14",   # face landmarks
+    "pandas>=2.0",          # reading the dataset's Excel sheet
+    "openpyxl>=3.1",
+    "matplotlib>=3.7",      # Bland-Altman plots
 ]
 
 [project.optional-dependencies]
-# Stage 3 landmarks (MediaPipe Face Landmarker, Tasks API). Needs models/face_landmarker.task.
-mediapipe = ["mediapipe>=0.10.14"]
-# Evaluation: Excel metadata (pandas + openpyxl) and report plots (matplotlib).
-eval = ["pandas>=2.0", "openpyxl>=3.1", "matplotlib>=3.7"]
 dev = ["pytest>=7", "ruff>=0.5"]
 
-[tool.setuptools.packages.find]
-include = ["facevitals*"]
+[tool.setuptools]
+packages = ["facevitals"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.ruff]
-line-length = 100
+line-length = 110
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "N"]
-
-[tool.ruff.lint.per-file-ignores]
-# Kalman filters keep textbook matrix names (F, H, P, Q, R, K, S) for readability.
-"facevitals/subject/kalman_box.py" = ["N806"]
+select = ["E", "F", "W", "I", "B", "UP"]

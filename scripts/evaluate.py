@@ -1,86 +1,95 @@
-"""Evaluate the pipeline on datasets and write reports.
+"""Run the pipeline on every recording of our clinical dataset and write a report.
 
-Usage:
-    python scripts/evaluate.py --config configs/offline_eval.yaml
-    python scripts/evaluate.py --config configs/offline_eval.yaml --datasets own_clinical --limit 5
+    python scripts/evaluate.py
+    python scripts/evaluate.py --limit 3          # quick check on 3 videos
 
-Dataset paths come from configs/local_paths.yaml (git-ignored); datasets whose
-paths are not configured are skipped with a warning and listed in index.md.
+Paths come from configs/local_paths.yaml (not committed):
+    metadata: /path/to/PatientDetails_Normal.xlsx
+    videos:   /path/to/Test-Videos
+Settings: configs/eval.yaml. Output: outputs/eval/<date>_<settings hash>/report.md
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import sys
+import logging
+import subprocess
 from pathlib import Path
 
-from facevitals.core.config import config_hash, load_config
-from facevitals.core.log import get_logger, setup_logging
-from facevitals.core.plugins import load_plugins
-from facevitals.core.registry import DATASETS
-from facevitals.eval.config import load_eval_config, load_local_paths, lookup_dotted
-from facevitals.eval.report import git_commit, write_dataset_report
-from facevitals.eval.runner import evaluate_dataset
-from facevitals.runtime.core import PipelineComponents
-from facevitals.runtime.offline import OfflineRunner
+import yaml
 
-_log = get_logger("eval")
+from facevitals.config import REPO_ROOT, config_hash, load_config, to_namespace
+from facevitals.dataset import load_recordings
+from facevitals.evaluate import add_subject_ita, write_report
+from facevitals.pipeline import Pipeline, process_video
+
+log = logging.getLogger("facevitals")
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--config", type=Path, default=Path("configs/offline_eval.yaml"))
-    p.add_argument("--datasets", nargs="*", default=None, help="only these dataset names")
-    p.add_argument("--limit", type=int, default=None, help="max recordings per dataset")
-    p.add_argument("--log-level", default="INFO")
-    return p.parse_args(argv)
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Evaluate on the clinical dataset.")
+    ap.add_argument("--eval-config", type=Path, default=REPO_ROOT / "configs/eval.yaml")
+    ap.add_argument("--paths", type=Path, default=REPO_ROOT / "configs/local_paths.yaml")
+    ap.add_argument("--limit", type=int, help="only the first N recordings that have a video")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%H:%M:%S")  # fmt: skip
+
+    ecfg = to_namespace(yaml.safe_load(args.eval_config.read_text()))
+    paths = yaml.safe_load(args.paths.read_text()) if args.paths.is_file() else {}
+    if not paths.get("metadata"):
+        raise SystemExit(f"Set 'metadata' (and 'videos') in {args.paths}; see local_paths.example.yaml")
+    cfg = load_config(overrides=vars_dict(ecfg.pipeline_overrides))
+
+    rows = load_recordings(paths["metadata"], paths.get("videos"), ecfg.dataset)
+    with_video = [r for r in rows if r["video"] is not None]
+    todo = with_video[: args.limit]
+    for row in rows:
+        row["status"] = "no_video" if row["video"] is None else "skipped"
+    pipe = Pipeline(cfg)  # load models once, reuse for every video
+    for n, row in enumerate(todo, 1):
+        row["status"] = "ok"
+        log.info("[%d/%d] %s", n, len(todo), row["rec_id"])
+        try:
+            res = process_video(row["video"], cfg, pipeline=pipe)
+            row.update(hr_a_bpm=res.hr_median_bpm, hr_b_bpm=res.hr_whole_bpm,
+                       hr_c_bpm=res.hr_last_window_bpm, ita_deg=res.ita_deg,
+                       locked_pct=100 * res.locked_fraction, duration_sec=res.duration_sec)  # fmt: skip
+            ests = [
+                "none" if v is None else f"{v:.1f}"
+                for v in (row["hr_a_bpm"], row["hr_b_bpm"], row["hr_c_bpm"])
+            ]
+            log.info("  reference %.0f BPM | a %s | b %s | c %s", row["hr_ref_bpm"], *ests)
+        except Exception as exc:  # noqa: BLE001 - recorded in the report, run continues
+            log.exception("%s failed", row["rec_id"])
+            row.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+    rows = [r for r in rows if r["status"] != "skipped"]
+    for r in rows:
+        r["video"] = r["video"].name if r["video"] is not None else None  # no full paths in reports
+
+    add_subject_ita(rows, ecfg.report.well_lit)
+    stamp = {"date": dt.datetime.now().isoformat(timespec="seconds"), "git": git_commit(),
+             "config_hash": config_hash(cfg), "methods": ", ".join(cfg.pulse.methods)}  # fmt: skip
+    out_dir = Path(ecfg.output_dir) / f"{dt.datetime.now():%Y%m%d_%H%M%S}_{stamp['config_hash']}"
+    print(f"\nReport: {write_report(rows, out_dir, ecfg.report, stamp)}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    setup_logging(args.log_level)
-    load_plugins(include_eval=True)
-    overrides = {"max_recordings": args.limit} if args.limit is not None else {}
-    ecfg = load_eval_config(args.config, overrides)
-    cfg = load_config(ecfg.pipeline_config, ecfg.pipeline_overrides)
-    local = load_local_paths(ecfg.paths_file)
-    stamp = {
-        "date": dt.datetime.now().isoformat(timespec="seconds"),
-        "git": git_commit(),
-        "config_hash": config_hash(cfg),
-        "methods": ", ".join(cfg.pulse.classical),
-    }
-    run_dir = Path(ecfg.output_dir) / f"{dt.datetime.now():%Y%m%d_%H%M%S}_{stamp['config_hash']}"
-    runner = OfflineRunner(cfg, PipelineComponents.build(cfg))
-    index = [
-        f"# Evaluation run {run_dir.name}\n\n",
-        f"- git `{stamp['git']}`, config `{stamp['config_hash']}`\n\n",
-    ]
-    for entry in ecfg.datasets:
-        if not entry.enabled or (args.datasets and entry.name not in args.datasets):
-            continue
-        params = dict(entry.params)
-        missing = []
-        for arg, key in entry.path_params.items():
-            value = lookup_dotted(local, key)
-            if value is None:
-                missing.append(key)
-            params[arg] = value
-        if missing:
-            _log.warning("Skipping %s: %s not set in %s", entry.name, missing, ecfg.paths_file)
-            index.append(f"- **{entry.name}**: skipped (paths not configured: {missing})\n")
-            continue
-        loader = DATASETS.create(entry.name, **params)
-        results = evaluate_dataset(loader, runner, cfg, ecfg)
-        write_dataset_report(results, run_dir / entry.name, ecfg, entry.subgroup_columns, stamp)
-        index.append(f"- **{entry.name}**: [report]({entry.name}/report.md)\n")
-        _log.info("Wrote %s", run_dir / entry.name / "report.md")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "index.md").write_text("".join(index), encoding="utf-8")
-    _log.info("Run index: %s", run_dir / "index.md")
-    return 0
+def vars_dict(ns) -> dict:
+    """SimpleNamespace -> plain dict (for pipeline_overrides)."""
+    return {k: vars_dict(v) if hasattr(v, "__dict__") else v for k, v in vars(ns).items()}
+
+
+def git_commit() -> str:
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                             check=True, cwd=REPO_ROOT).stdout.strip()  # fmt: skip
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True, cwd=REPO_ROOT).stdout.strip()  # fmt: skip
+        return sha + ("-dirty" if dirty else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

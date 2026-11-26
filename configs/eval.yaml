@@ -1,0 +1,30 @@
+# Evaluation settings (scripts/evaluate.py). File PATHS go in configs/local_paths.yaml (not committed).
+
+output_dir: outputs/eval
+pipeline_overrides: {}             # e.g. {pulse: {methods: [pos]}} to evaluate POS alone
+
+dataset:
+  sheet: Normal                    # the 'Abnormal' sheet has broken IDs (all S_AB1_Resting)
+  drop_columns: [NAME, Video Link] # identifying columns, dropped on load
+  columns:                         # our name: column header in the sheet
+    id: ID
+    gender: GENDER
+    age: AGE
+    skin_tone: SKIN TONE
+    protocol: PROTOCOL
+    pr: PR                         # reference heart rate (device pulse rate)
+    health: HEALTH ISSUES
+    ward: Ward
+  subject_regex: '^(S_N\d+)_'      # S_N12_Dim_Task2 -> S_N12
+  lighting_regex: '_(Dim|Med|Bright)_'
+  age_edges: [0, 18, 40, 60, 200]
+  age_labels: ['<18', '18-39', '40-59', '60+']
+  health_flag_keywords: [arrhythm, atrial fib, palpitation, palipitation, heart problem, cardiac, dcm, lv dysfunction]
+  video_extensions: [.mp4, .mov, .avi, .mkv]
+
+report:
+  tolerance_bpm: 5.0               # 'within tolerance' = |error| <= max(5 BPM, 10 %) (check AAMI EC13 wording)
+  tolerance_pct: 10.0
+  skin_tone_tolerance_bpm: null    # set BEFORE looking at results: max allowed |MAE of a skin group - MAE of all|
+  well_lit: [bright, unspecified]  # lighting labels used to compute each subject's skin tone (ITA)
+  subgroups: [gender, age_group, skin_tone, ita_stratum, protocol, lighting, ward, health_flag]
