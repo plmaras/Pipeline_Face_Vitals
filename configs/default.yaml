@@ -14,6 +14,9 @@ tracker:                     # keeps one target face across frames
 landmarker:                  # MediaPipe Face Landmarker (478 points)
   model_path: models/face_landmarker.task
   crop_margin: 0.25          # crop = face box grown by 25 % on each side
+  smooth: true               # smooth landmarks over time (One-Euro filter): stops ROI edges shaking
+  smooth_min_cutoff_hz: 0.3  # smoothing when the face is still (lower = smoother, more lag)
+  smooth_beta: 5.0           # how fast the cutoff rises with head speed (face widths / s)
 
 roi:
   names: [forehead, left_cheek, right_cheek, left_periocular, right_periocular]

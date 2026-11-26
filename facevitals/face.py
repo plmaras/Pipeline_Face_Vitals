@@ -11,7 +11,9 @@ Steps per frame:
        large, central faces. If the target is missing for more than
        ``t_hold_sec`` it is LOST; ``reset=True`` tells the pipeline to clear its
        signal buffers, so pulses from two different faces are never mixed.
-    4. MediaPipe landmarks are computed on the target's crop only.
+    4. MediaPipe landmarks are computed on the target's crop only, then smoothed over
+       time (One-Euro filter). Raw landmarks shake by a few pixels every frame; the ROI
+       edges move with them, and that changes the ROI colour by more than the pulse.
 
 Later improvement (competition condition 3, crossing faces): add a Kalman
 filter per track to predict boxes between detections (see git history, M1).
@@ -174,6 +176,38 @@ class MediapipeLandmarker:
         return np.array([(p.x * cw + cx0, p.y * ch + cy0) for p in result.face_landmarks[0]], np.float32)
 
 
+class OneEuroFilter:
+    """Smooths a point set over time (Casiez et al. 2012; MediaPipe uses the same filter).
+
+    Low-pass with an adaptive cutoff: cutoff = min_cutoff + beta * speed. Still face ->
+    heavy smoothing (no jitter); moving face -> higher cutoff (little lag). Speed is in
+    face widths per second, so the settings do not depend on the video resolution.
+    """
+
+    def __init__(self, min_cutoff_hz: float = 0.3, beta: float = 5.0, d_cutoff_hz: float = 1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff_hz, beta, d_cutoff_hz
+        self.reset()
+
+    def reset(self) -> None:
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _alpha(cutoff_hz, dt: float):
+        tau = 1.0 / (2 * np.pi * cutoff_hz)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, points: np.ndarray, t_sec: float, scale: float) -> np.ndarray:
+        if self.x is None or t_sec <= self.t:
+            self.x, self.dx, self.t = points.astype(np.float64), np.zeros_like(points, np.float64), t_sec
+            return points
+        dt, self.t = t_sec - self.t, t_sec
+        dx = (points - self.x) / dt / scale  # face widths per second
+        self.dx = self.dx + self._alpha(self.d_cutoff, dt) * (dx - self.dx)
+        cutoff = self.min_cutoff + self.beta * np.abs(self.dx)
+        self.x = self.x + self._alpha(cutoff, dt) * (points - self.x)
+        return self.x.astype(np.float32)
+
+
 # ---------------------------------------------------------------- all together
 class FaceTracker:
     def __init__(self, cfg: SimpleNamespace):
@@ -181,17 +215,24 @@ class FaceTracker:
         self.detector = YunetDetector(d.model_path, d.score_thresh, d.max_input_side)
         self.tracker = SimpleTracker(t.iou_min, t.stable_frames, t.t_hold_sec)
         self.landmarker = MediapipeLandmarker(lm.model_path, lm.crop_margin)
+        self.smoother = OneEuroFilter(lm.smooth_min_cutoff_hz, lm.smooth_beta) if lm.smooth else None
 
     def reset(self) -> None:
         """New video: forget all faces (models stay loaded)."""
         self.tracker.reset()
+        if self.smoother:
+            self.smoother.reset()
 
     def step(self, image_bgr: np.ndarray, t_sec: float, with_landmarks: bool = True) -> FaceResult:
         """with_landmarks=False skips MediaPipe (faster; enough for deep-model face crops)."""
         boxes = [box for box, _ in self.detector.detect(image_bgr)]
         h, w = image_bgr.shape[:2]
         target, reset = self.tracker.update(boxes, t_sec, (w, h))
+        if self.smoother and reset:
+            self.smoother.reset()  # never smooth across two different faces
         if target is None:
             return FaceResult(locked=False, reset=reset)
         landmarks = self.landmarker.landmarks(image_bgr, target.box) if with_landmarks else None
+        if landmarks is not None and self.smoother:
+            landmarks = self.smoother(landmarks, t_sec, scale=target.box[2] - target.box[0])
         return FaceResult(True, target.box, target.track_id, landmarks, reset)
