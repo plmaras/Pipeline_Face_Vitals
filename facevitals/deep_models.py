@@ -20,7 +20,7 @@ import torch
 from torch import nn
 
 
-# ---------------------------------------------------------------- EfficientPhys
+# -------------------------------------------- EfficientPhys
 class AttentionMask(nn.Module):
     def forward(self, x):
         xsum = torch.sum(x, dim=(2, 3), keepdim=True)
